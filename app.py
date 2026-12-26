@@ -1,4 +1,7 @@
-"""하루 1회 실행되어 Supabase stocks_master 테이블을 갱신한다."""
+"""하루 1회 실행되어 Supabase stocks_master 테이블을 갱신한다.
+
+KRX 로그인 없이 네이버 금융 공개 API로 종목 목록과 종가를 조회한다.
+"""
 
 import json
 import os
@@ -7,38 +10,50 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from pykrx import stock
-
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "")
 TABLE = "stocks_master"
+HEADERS = {"User-Agent": "Mozilla/5.0"}
+
+
+def fetch_json(url):
+    request = urllib.request.Request(url, headers=HEADERS)
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.loads(response.read().decode("utf-8"))
 
 
 def collect_rows():
-    today = stock.get_nearest_business_day_in_a_week()
+    now = datetime.now(timezone(timedelta(hours=9))).isoformat()
     rows = {}
-    markets = [
-        ("KOSPI", stock.get_market_ticker_list(today, market="KOSPI")),
-        ("KOSDAQ", stock.get_market_ticker_list(today, market="KOSDAQ")),
-        ("ETF", stock.get_etf_ticker_list(today)),
-    ]
-    close_prices = {}
-    try:
-        ohlcv = stock.get_market_ohlcv_by_ticker(today, market="ALL")
-        close_prices = ohlcv["종가"].to_dict()
-    except Exception as error:
-        print(f"종가 조회 실패, 가격 없이 진행합니다: {error}")
 
-    for stock_type, tickers in markets:
-        for ticker in tickers:
-            rows[ticker] = {
-                "stock_code": ticker,
-                "stock_name": stock.get_market_ticker_name(ticker),
-                "stock_type": stock_type,
-                "prev_close_price": float(close_prices[ticker]) if ticker in close_prices else None,
-                "prev_close_date": f"{today[:4]}-{today[4:6]}-{today[6:]}",
-                "price_updated_at": datetime.now(timezone(timedelta(hours=9))).isoformat(),
-            }
+    # 코스피·코스닥 (ETF/ETN 포함)
+    for market in ("KOSPI", "KOSDAQ"):
+        page = 1
+        while True:
+            data = fetch_json(
+                f"https://m.stock.naver.com/api/stocks/marketValue/{market}"
+                f"?page={page}&pageSize=100"
+            )
+            stocks = data.get("stocks") or []
+            if not stocks:
+                break
+            for item in stocks:
+                code = item["itemCode"]
+                end_type = (item.get("stockEndType") or "stock").upper()
+                stock_type = end_type if end_type in ("ETF", "ETN") else market
+                close = item.get("closePriceRaw")
+                rows[code] = {
+                    "stock_code": code,
+                    "stock_name": item["stockName"],
+                    "stock_type": stock_type,
+                    "prev_close_price": float(close) if close else None,
+                    "prev_close_date": (item.get("localTradedAt") or "")[:10] or None,
+                    "price_updated_at": now,
+                }
+            if page * 100 >= int(data.get("totalCount") or 0):
+                break
+            page += 1
+
     return list(rows.values())
 
 
