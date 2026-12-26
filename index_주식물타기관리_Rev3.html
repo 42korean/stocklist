@@ -1,0 +1,872 @@
+<!-- 버전 003 | 2026-12-27 02:41 KST -->
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>주식 매수/매도 평단가 관리 & CSV 동기화 시스템</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Supabase JS Client -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <!-- Chart.js CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans min-h-screen p-4 sm:p-8">
+
+    <div class="max-w-6xl mx-auto space-y-6">
+        
+        <!-- 헤더 -->
+        <header class="pb-4 border-b border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+            <div>
+                <h1 class="text-2xl font-black text-blue-700 flex items-center gap-2">
+                    📈 주식 매매 및 매매 전/후 평단가 관리 시스템
+                </h1>
+                <p class="text-xs sm:text-sm text-slate-500 mt-1">
+                    Supabase DB 연동 | 이동평균법 자동 평단가 추적 | CSV 일괄 업로드 & 백업 다운로드<br>버전 003 · 2026-12-27 02:41 KST
+                </p>
+            </div>
+            <div id="connectionStatus" class="text-xs bg-amber-50 text-amber-700 border border-amber-200 px-3 py-1.5 rounded-full font-medium transition-colors">
+                🔌 Supabase 연결 확인 중...
+            </div>
+        </header>
+
+        <!-- CSV 백업 다운로드 및 파일 업로드 툴바 -->
+        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-wrap justify-between items-center gap-3">
+            <div class="flex items-center gap-2 text-xs text-slate-600">
+                <span class="font-bold text-slate-700">📄 CSV 규격:</span>
+                <code>종목,통화,날짜,구분,단가,수량,금액,매매전평단,매매후평단</code>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                <label class="cursor-pointer bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold py-2 px-3.5 rounded-xl transition flex items-center gap-1.5 shadow-sm">
+                    📥 CSV 파일 업로드(DB 반영)
+                    <input type="file" id="csvFileInput" accept=".csv" onchange="handleCSVUpload(event)" class="hidden">
+                </label>
+                <button onclick="downloadCSV()" class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold py-2 px-3.5 rounded-xl transition flex items-center gap-1.5 shadow-sm">
+                    📤 CSV 다운로드 (매매전후 평단가 포함)
+                </button>
+            </div>
+        </div>
+
+        <!-- 1. 종목 등록 및 거래 입력 섹션 -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            
+            <!-- 거래 내역 직접 입력 (stock_trades) -->
+            <div class="lg:col-span-2 bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4">
+                <h2 class="text-sm font-bold text-slate-700 flex items-center gap-2">
+                    📝 1. 매매 거래 내역 입력 (자동완성 & 실시간 평단가 자동 계산)
+                </h2>
+                <form id="tradeForm" onsubmit="registerTrade(event)" class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">거래 날짜</label>
+                        <input type="date" id="tradeDate" required
+                            class="w-full bg-slate-50 border border-slate-300 rounded-lg p-2 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                    </div>
+                    
+                    <div class="relative sm:col-span-2">
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">종목 검색 (stocks_master 연동)</label>
+                        <input type="text" id="tradeSearchInput" placeholder="종목명 또는 코드 입력 (예: 삼성전자, 005930, KODEX)" oninput="handleAutoComplete(event)" required autocomplete="off"
+                            class="w-full bg-slate-50 border border-slate-300 rounded-lg p-2 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                        <ul id="autocompleteList" class="absolute z-30 left-0 right-0 bg-white border border-slate-200 rounded-lg shadow-lg mt-1 max-h-48 overflow-y-auto hidden"></ul>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">거래 구분</label>
+                        <select id="tradeType" class="w-full bg-slate-50 border border-slate-300 rounded-lg p-2 text-xs font-bold focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                            <option value="BUY" class="text-blue-600">매수 (BUY)</option>
+                            <option value="SELL" class="text-rose-600">매도 (SELL)</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">단가 (원)</label>
+                        <input type="number" id="tradePrice" placeholder="예: 72000" min="1" step="any" required
+                            class="w-full bg-slate-50 border border-slate-300 rounded-lg p-2 text-xs font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">수량 (주)</label>
+                        <input type="number" id="tradeShares" placeholder="예: 10" min="1" required
+                            class="w-full bg-slate-50 border border-slate-300 rounded-lg p-2 text-xs font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                    </div>
+
+                    <div class="sm:col-span-3 flex justify-end pt-2">
+                        <button type="submit" class="w-full sm:w-auto bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs py-2.5 px-6 rounded-lg shadow-sm transition-all">
+                            거래 내역 추가하기
+                        </button>
+                    </div>
+                </form>
+            </div>
+
+            <!-- 마스터 종목 등록 (stocks_master) -->
+            <details class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-3">
+                <summary class="text-sm font-bold text-slate-700 cursor-pointer select-none">
+                    🏷️ 2. 신규 종목 직접 등록 (클릭해서 펼치기)
+                </summary>
+                <form id="masterForm" onsubmit="registerStockMaster(event)" class="space-y-2.5">
+                    <div>
+                        <label class="block text-[11px] font-semibold text-slate-600 mb-0.5">종목명</label>
+                        <input type="text" id="masterStockName" placeholder="예: 삼성전자" required
+                            class="w-full bg-slate-50 border border-slate-300 rounded-lg p-2 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-semibold text-slate-600 mb-0.5">종목코드</label>
+                        <input type="text" id="masterStockCode" placeholder="예: 005930" required
+                            class="w-full bg-slate-50 border border-slate-300 rounded-lg p-2 text-xs font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-semibold text-slate-600 mb-0.5">구분</label>
+                        <select id="masterStockType" class="w-full bg-slate-50 border border-slate-300 rounded-lg p-2 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                            <option value="KOSPI">KOSPI</option>
+                            <option value="KOSDAQ">KOSDAQ</option>
+                            <option value="ETF">ETF</option>
+                        </select>
+                    </div>
+                    <button type="submit" class="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs py-2 px-3 rounded-lg shadow-sm transition">
+                        종목 마스터 추가
+                    </button>
+                </form>
+            </details>
+
+        </div>
+
+        <!-- 2. 종목 필터 및 보유 현황 통계 카드 & 차트 -->
+        <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-6">
+            <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                <div>
+                    <h2 class="text-base font-bold text-slate-800">📊 종목별 보유 현황 & 평단가 변화 추이</h2>
+                    <p class="text-xs text-slate-400 mt-0.5">특정 종목을 선택하면 해당 종목의 실시간 매매전후 평단가와 추이 차트가 표시됩니다.</p>
+                </div>
+                <div class="w-full sm:w-64">
+                    <select id="stockFilterSelect" onchange="onStockFilterChanged()" class="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 text-xs font-semibold text-blue-700 focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                        <option value="">-- 전체 거래 통합 목록 보기 --</option>
+                    </select>
+                </div>
+            </div>
+
+            <!-- 요약 KPI 카드 -->
+            <div class="grid grid-cols-3 gap-3">
+                <div class="bg-indigo-50 p-4 rounded-xl border border-indigo-100">
+                    <span class="text-xs font-medium text-indigo-600">총 투자 원금</span>
+                    <div id="statTotalInvested" class="text-lg sm:text-xl font-black text-slate-800 mt-1">0 원</div>
+                </div>
+                <div class="bg-blue-50 p-4 rounded-xl border border-blue-100">
+                    <span class="text-xs font-medium text-blue-600">보유 수량</span>
+                    <div id="statCurrentShares" class="text-lg sm:text-xl font-black text-slate-800 mt-1">0 원</div>
+                </div>
+                <div class="bg-emerald-50 p-4 rounded-xl border border-emerald-100">
+                    <span class="text-xs font-medium text-emerald-600">평균 단가</span>
+                    <div id="statCurrentAvgPrice" class="text-lg sm:text-xl font-black text-slate-800 mt-1">0 원</div>
+                </div>
+            </div>
+            <div class="grid grid-cols-3 gap-3">
+                <div class="bg-amber-50 p-4 rounded-xl border border-amber-100">
+                    <span class="text-xs font-medium text-amber-600">총 실현 손익 (매도 누적)</span>
+                    <div id="statRealizedProfit" class="text-lg sm:text-xl font-black text-slate-800 mt-1">0 원</div>
+                </div>
+                <div class="bg-rose-50 p-4 rounded-xl border border-rose-100">
+                    <span class="text-xs font-medium text-rose-600">현재 평가 손익 (종가 기준)</span>
+                    <div id="statEvalProfit" class="text-lg sm:text-xl font-black text-slate-800 mt-1">0 원</div>
+                    <div id="statEvalInfo" class="text-[11px] text-slate-400 mt-0.5"></div>
+                </div>
+                <div class="bg-violet-50 p-4 rounded-xl border border-violet-100">
+                    <span class="text-xs font-medium text-violet-600">예상 총 손익</span>
+                    <div id="statExpectedProfit" class="text-lg sm:text-xl font-black text-slate-800 mt-1">0 원</div>
+                </div>
+            </div>
+            <div class="grid grid-cols-3 gap-3">
+                <div class="bg-emerald-50 p-4 rounded-xl border border-emerald-100">
+                    <span class="text-xs font-medium text-emerald-600">현재 평균단가</span>
+                    <div id="statCurrentAvgPrice2" class="text-lg sm:text-xl font-black text-slate-800 mt-1">0 원</div>
+                </div>
+                <div class="bg-blue-50 p-4 rounded-xl border border-blue-100">
+                    <span class="text-xs font-medium text-blue-600">매수 평균 금액</span>
+                    <div id="statAvgBuyPrice" class="text-lg sm:text-xl font-black text-slate-800 mt-1">0 원</div>
+                </div>
+                <div class="bg-orange-50 p-4 rounded-xl border border-orange-100">
+                    <span class="text-xs font-medium text-orange-600">매도 평균 금액</span>
+                    <div id="statAvgSellPrice" class="text-lg sm:text-xl font-black text-slate-800 mt-1">0 원</div>
+                </div>
+            </div>
+
+            <!-- 평단가 추이 라인 차트 -->
+            <div class="h-64 sm:h-72 w-full pt-2">
+                <canvas id="avgPriceChart"></canvas>
+            </div>
+        </div>
+
+        <!-- 3. 매매 거래 내역 테이블 (매매전평단 / 매매후평단 포함) -->
+        <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4">
+            <div class="flex justify-between items-center">
+                <h2 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                    📋 전체 매매 내역 및 매매전후 평단가 기록 (`stock_trades`)
+                </h2>
+                <div class="flex items-center gap-2">
+                    <span id="tradeCountBadge" class="text-xs bg-slate-100 text-slate-600 px-2.5 py-1 rounded-full font-medium">0건</span>
+                    <button onclick="loadTradesFromDB()" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-1.5 rounded-lg font-medium transition">
+                        🔄 새로고침
+                    </button>
+                </div>
+            </div>
+
+            <div class="overflow-x-auto max-h-96 overflow-y-auto border border-slate-200 rounded-xl">
+                <table class="w-full text-xs text-left border-collapse">
+                    <thead class="bg-slate-100 text-slate-700 sticky top-0 z-10 border-b border-slate-200 font-semibold">
+                        <tr>
+                            <th class="p-2.5">날짜</th>
+                            <th class="p-2.5">종목명</th>
+                            <th class="p-2.5">구분</th>
+                            <th class="p-2.5 text-right">단가(원)</th>
+                            <th class="p-2.5 text-right">수량</th>
+                            <th class="p-2.5 text-right">금액(원)</th>
+                            <th class="p-2.5 text-right text-slate-500 bg-slate-50">매매전평단</th>
+                            <th class="p-2.5 text-right text-blue-700 bg-blue-50/50">매매후평단</th>
+                            <th class="p-2.5 text-center">관리</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tradeTableBody" class="divide-y divide-slate-100 font-mono">
+                        <tr><td colspan="9" class="p-4 text-center text-slate-400">데이터를 불러오는 중입니다...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- 스크립트 영역 -->
+    <script>
+        const SUPABASE_URL = "https://hpuyclmynzsclsqltggh.supabase.co";
+        const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImhwdXljbG15bnpzY2xzcWx0Z2doIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTM2MDY0NzIsImV4cCI6MjEwOTE4MjQ3Mn0.jZ-5OtjfKf80Bgmzvraw5llZ75noHmiU4a5e1EIYuGo";
+
+        let supabaseClient = null;
+        let masterStockCache = []; 
+        let rawTrades = [];          
+        let computedTrades = [];     
+        let selectedStockCode = "";
+        let selectedStockName = "";
+        let priceChart = null;
+
+        window.onload = async function() {
+            document.getElementById('tradeDate').valueAsDate = new Date();
+            const statusBadge = document.getElementById('connectionStatus');
+
+            try {
+                supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+                // 5초 타임아웃
+                const timeoutPromise = new Promise(function(_, reject) {
+                    setTimeout(function() {
+                        reject(new Error("응답 시간 초과 (대시보드에서 프로젝트 Paused 여부를 확인하세요)"));
+                    }, 5000);
+                });
+
+                const pingPromise = supabaseClient
+                    .from('stocks_master')
+                    .select('stock_code')
+                    .limit(1);
+
+                const res = await Promise.race([pingPromise, timeoutPromise]);
+                const pingErr = res.error;
+
+                if (pingErr) {
+                    console.error("Supabase Ping Error:", pingErr);
+                    statusBadge.innerText = "🔴 연결 실패 (" + (pingErr.message || pingErr.code) + ")";
+                    statusBadge.className = "text-xs bg-rose-50 text-rose-700 border border-rose-200 px-3 py-1.5 rounded-full font-medium";
+                    return;
+                }
+
+                statusBadge.innerText = "🟢 Supabase 연결됨";
+                statusBadge.className = "text-xs bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-1.5 rounded-full font-medium";
+
+                loadMasterStockCache().catch(function(e) { console.warn("마스터 로드 경고:", e); });
+                loadTradesFromDB().catch(function(e) { console.warn("거래 내역 로드 경고:", e); });
+
+            } catch (err) {
+                console.error("연결 점검 예외:", err);
+                statusBadge.innerText = "🔴 연결 실패: " + err.message;
+                statusBadge.className = "text-xs bg-rose-50 text-rose-700 border border-rose-200 px-3 py-1.5 rounded-full font-medium";
+            }
+
+            document.addEventListener('click', function(e) {
+                if (!e.target.closest('#tradeSearchInput') && !e.target.closest('#autocompleteList')) {
+                    document.getElementById('autocompleteList').classList.add('hidden');
+                }
+            });
+        };
+
+        async function loadMasterStockCache() {
+            const res = await supabaseClient
+                .from('stocks_master')
+                .select('stock_code, stock_name, stock_type, prev_close_price, prev_close_date');
+            if (!res.error && res.data) {
+                masterStockCache = res.data;
+                if (computedTrades.length) renderUI();
+            }
+        }
+
+        async function loadTradesFromDB() {
+            const tbody = document.getElementById('tradeTableBody');
+            const res = await supabaseClient
+                .from('stock_trades')
+                .select('*')
+                .order('trade_date', { ascending: true })
+                .order('id', { ascending: true });
+
+            if (res.error) {
+                console.error("loadTradesFromDB error:", res.error);
+                tbody.innerHTML = '<tr><td colspan="9" class="p-4 text-center text-rose-500">DB 오류: ' + res.error.message + ' (RLS 정책 또는 테이블 설정을 확인하세요)</td></tr>';
+                return;
+            }
+
+            rawTrades = res.data || [];
+            computeAveragePrices();
+            updateFilterDropdown();
+            renderUI();
+        }
+
+        function computeAveragePrices() {
+            const sorted = [...rawTrades].sort(function(a, b) {
+                if (a.trade_date === b.trade_date) return (a.id || 0) - (b.id || 0);
+                return new Date(a.trade_date) - new Date(b.trade_date);
+            });
+
+            const stockState = {};
+
+            computedTrades = sorted.map(function(t) {
+                const sName = t.stock_name;
+                if (!stockState[sName]) {
+                    stockState[sName] = { currentShares: 0, totalCost: 0, avgPrice: 0, realizedProfit: 0 };
+                }
+
+                const state = stockState[sName];
+                const preAvg = state.currentShares > 0 ? state.avgPrice : null;
+                const isBuy = (t.trade_type === 'BUY' || t.trade_type === '매수');
+                const shares = Number(t.shares);
+                const price = Number(t.price);
+                const amount = shares * price;
+
+                let postAvg = 0;
+                let tradeRealized = 0;
+
+                if (isBuy) {
+                    const newTotalShares = state.currentShares + shares;
+                    const newTotalCost = state.totalCost + amount;
+                    postAvg = newTotalShares > 0 ? (newTotalCost / newTotalShares) : 0;
+                    state.currentShares = newTotalShares;
+                    state.totalCost = newTotalCost;
+                    state.avgPrice = postAvg;
+                } else {
+                    postAvg = state.avgPrice;
+                    if (state.currentShares > 0) {
+                        tradeRealized = (price - state.avgPrice) * shares;
+                        state.realizedProfit += tradeRealized;
+                        state.currentShares = Math.max(0, state.currentShares - shares);
+                        state.totalCost = state.currentShares * state.avgPrice;
+                    }
+                }
+
+                return {
+                    ...t,
+                    pre_avg_price: preAvg,
+                    post_avg_price: postAvg,
+                    trade_amount: amount,
+                    trade_realized: tradeRealized
+                };
+            });
+        }
+
+        function updateFilterDropdown() {
+            const sel = document.getElementById('stockFilterSelect');
+            const currentVal = sel.value;
+            const uniqueStocks = [...new Set(computedTrades.map(function(t) { return t.stock_name; }))];
+
+            sel.innerHTML = '<option value="">-- 전체 거래 통합 목록 보기 --</option>';
+            uniqueStocks.forEach(function(name) {
+                sel.appendChild(new Option(name, name));
+            });
+            if (uniqueStocks.includes(currentVal)) {
+                sel.value = currentVal;
+            }
+        }
+
+        function onStockFilterChanged() {
+            renderUI();
+        }
+
+        function renderUI() {
+            const filterStock = document.getElementById('stockFilterSelect').value;
+            const displayTrades = filterStock ? computedTrades.filter(function(t) { return t.stock_name === filterStock; }) : computedTrades;
+
+            document.getElementById('tradeCountBadge').innerText = displayTrades.length + "건";
+
+            const tbody = document.getElementById('tradeTableBody');
+            if (displayTrades.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="9" class="p-4 text-center text-slate-400">거래 내역이 없습니다.</td></tr>';
+            } else {
+                const reversed = [...displayTrades].reverse();
+                tbody.innerHTML = reversed.map(function(t) {
+                    const isBuy = (t.trade_type === 'BUY' || t.trade_type === '매수');
+                    const preText = t.pre_avg_price !== null ? Number(t.pre_avg_price).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) : '-';
+                    const postText = t.post_avg_price ? Number(t.post_avg_price).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) : '-';
+                    const typeColor = isBuy ? 'text-blue-600' : 'text-rose-600';
+                    const typeLabel = isBuy ? '매수' : '매도';
+
+                    return '<tr class="hover:bg-slate-50 transition-colors">' +
+                        '<td class="p-2.5 text-slate-600">' + t.trade_date + '</td>' +
+                        '<td class="p-2.5 font-semibold text-slate-800">' + t.stock_name + '</td>' +
+                        '<td class="p-2.5 font-bold ' + typeColor + '">' + typeLabel + '</td>' +
+                        '<td class="p-2.5 text-right font-medium text-slate-800">' + Number(t.price).toLocaleString() + '</td>' +
+                        '<td class="p-2.5 text-right text-slate-700">' + Number(t.shares).toLocaleString() + '주</td>' +
+                        '<td class="p-2.5 text-right font-medium text-slate-900">' + Number(t.trade_amount).toLocaleString() + '</td>' +
+                        '<td class="p-2.5 text-right text-slate-500 bg-slate-50">' + preText + '</td>' +
+                        '<td class="p-2.5 text-right font-bold text-blue-700 bg-blue-50/50">' + postText + '</td>' +
+                        '<td class="p-2.5 text-center">' +
+                            '<button onclick="deleteTrade(' + t.id + ')" class="text-rose-500 hover:text-rose-700 text-xs">삭제</button>' +
+                        '</td>' +
+                    '</tr>';
+                }).join('');
+            }
+
+            let currentShares = 0, currentAvg = 0, totalInvested = 0, totalRealized = 0;
+            const stockMap = {};
+            if (filterStock) {
+                displayTrades.forEach(function(t) {
+                    const isBuy = (t.trade_type === 'BUY' || t.trade_type === '매수');
+                    const s = Number(t.shares);
+                    const p = Number(t.price);
+                    if (isBuy) {
+                        const newS = currentShares + s;
+                        const newCost = (currentShares * currentAvg) + (s * p);
+                        currentAvg = newS > 0 ? (newCost / newS) : 0;
+                        currentShares = newS;
+                    } else {
+                        if (currentShares > 0) {
+                            totalRealized += (p - currentAvg) * s;
+                            currentShares = Math.max(0, currentShares - s);
+                        }
+                    }
+                });
+                totalInvested = currentShares * currentAvg;
+            } else {
+                computedTrades.forEach(function(t) {
+                    const name = t.stock_name;
+                    if (!stockMap[name]) stockMap[name] = { shares: 0, avg: 0, realized: 0, code: t.stock_code };
+                    const isBuy = (t.trade_type === 'BUY' || t.trade_type === '매수');
+                    const s = Number(t.shares);
+                    const p = Number(t.price);
+                    if (isBuy) {
+                        const newS = stockMap[name].shares + s;
+                        const newCost = (stockMap[name].shares * stockMap[name].avg) + (s * p);
+                        stockMap[name].avg = newS > 0 ? (newCost / newS) : 0;
+                        stockMap[name].shares = newS;
+                    } else {
+                        if (stockMap[name].shares > 0) {
+                            stockMap[name].realized += (p - stockMap[name].avg) * s;
+                            stockMap[name].shares = Math.max(0, stockMap[name].shares - s);
+                        }
+                    }
+                });
+
+                Object.values(stockMap).forEach(function(st) {
+                    currentShares += st.shares;
+                    totalInvested += (st.shares * st.avg);
+                    totalRealized += st.realized;
+                });
+                currentAvg = currentShares > 0 ? (totalInvested / currentShares) : 0;
+            }
+
+            document.getElementById('statCurrentShares').innerText = currentShares.toLocaleString() + " 주";
+            document.getElementById('statCurrentAvgPrice').innerText = Math.round(currentAvg).toLocaleString() + " 원";
+            document.getElementById('statCurrentAvgPrice2').innerText = Math.round(currentAvg).toLocaleString() + " 원";
+            document.getElementById('statTotalInvested').innerText = Math.round(totalInvested).toLocaleString() + " 원";
+            
+            const realizedEl = document.getElementById('statRealizedProfit');
+            const roundedRealized = Math.round(totalRealized);
+            realizedEl.innerText = roundedRealized.toLocaleString() + " 원";
+            realizedEl.className = "text-lg sm:text-xl font-black mt-1 " + (roundedRealized >= 0 ? 'text-rose-600' : 'text-blue-600');
+
+            // 종가 기준 평가 손익: 보유 종목별로 (종가 - 평단) * 보유수량
+            const closeByCode = {}, closeByName = {};
+            let closeDate = "";
+            masterStockCache.forEach(function(m) {
+                if (m.prev_close_price !== null && m.prev_close_price !== undefined) {
+                    closeByCode[m.stock_code] = Number(m.prev_close_price);
+                    closeByName[m.stock_name] = Number(m.prev_close_price);
+                    if (m.prev_close_date) closeDate = m.prev_close_date;
+                }
+            });
+            let evalProfit = 0, evalMissing = 0;
+            const holdings = filterStock
+                ? [{ shares: currentShares, avg: currentAvg, code: (displayTrades[0] || {}).stock_code, name: filterStock }]
+                : Object.entries(stockMap).map(function(e) { return { shares: e[1].shares, avg: e[1].avg, code: e[1].code, name: e[0] }; });
+            holdings.forEach(function(h) {
+                if (h.shares <= 0) return;
+                const close = closeByCode[h.code] !== undefined ? closeByCode[h.code] : closeByName[h.name];
+                if (close === undefined) { evalMissing++; return; }
+                evalProfit += (close - h.avg) * h.shares;
+            });
+
+            // 평균 매수/매도 금액: 해당 구분 기록만 금액 합계 / 수량 합계
+            let buyAmount = 0, buyShares = 0, sellAmount = 0, sellShares = 0;
+            displayTrades.forEach(function(t) {
+                const isBuy = (t.trade_type === 'BUY' || t.trade_type === '매수');
+                if (isBuy) { buyAmount += Number(t.trade_amount); buyShares += Number(t.shares); }
+                else { sellAmount += Number(t.trade_amount); sellShares += Number(t.shares); }
+            });
+            const avgBuy = buyShares > 0 ? buyAmount / buyShares : 0;
+            const avgSell = sellShares > 0 ? sellAmount / sellShares : 0;
+            const expectedProfit = totalRealized + evalProfit;
+
+            function setProfit(id, value) {
+                const el = document.getElementById(id);
+                const rounded = Math.round(value);
+                el.innerText = rounded.toLocaleString() + " 원";
+                el.className = "text-lg sm:text-xl font-black mt-1 " + (rounded >= 0 ? 'text-rose-600' : 'text-blue-600');
+            }
+            setProfit('statEvalProfit', evalProfit);
+            setProfit('statExpectedProfit', expectedProfit);
+            document.getElementById('statEvalInfo').innerText =
+                (closeDate ? "종가 기준일 " + closeDate : "종가 정보 없음") +
+                (evalMissing ? " · 종가 없는 종목 " + evalMissing + "개 제외" : "");
+            document.getElementById('statAvgBuyPrice').innerText = Math.round(avgBuy).toLocaleString() + " 원";
+            document.getElementById('statAvgSellPrice').innerText = Math.round(avgSell).toLocaleString() + " 원";
+
+            updateChart(displayTrades, filterStock);
+        }
+
+        function updateChart(tradeList, filterStock) {
+            const ctx = document.getElementById('avgPriceChart').getContext('2d');
+            if (priceChart) priceChart.destroy();
+
+            const labels = tradeList.map(function(t) {
+                const label = (t.trade_type === 'BUY' || t.trade_type === '매수') ? '매수' : '매도';
+                return t.trade_date + " (" + label + ")";
+            });
+            const avgData = tradeList.map(function(t) { return t.post_avg_price ? Math.round(t.post_avg_price) : 0; });
+            const tradePriceData = tradeList.map(function(t) { return Math.round(Number(t.price)); });
+            let closePrice = null;
+            if (filterStock) {
+                const m = masterStockCache.find(function(x) { return x.stock_name === filterStock; });
+                if (m && m.prev_close_price !== null && m.prev_close_price !== undefined) closePrice = Number(m.prev_close_price);
+            }
+            const closeData = tradeList.map(function() { return closePrice; });
+
+            priceChart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: labels,
+                    datasets: [
+                        {
+                            label: (filterStock || '전체') + ' 매매후 평단가 (원)',
+                            data: avgData,
+                            borderColor: 'rgb(37, 99, 235)',
+                            backgroundColor: 'rgba(37, 99, 235, 0.08)',
+                            borderWidth: 2.5,
+                            fill: true,
+                            tension: 0.15,
+                            pointRadius: 3
+                        },
+                        {
+                            label: '거래 단가 (원)',
+                            data: tradePriceData,
+                            borderColor: 'rgb(244, 63, 94)',
+                            borderWidth: 1.5,
+                            borderDash: [4, 4],
+                            pointRadius: 2,
+                            fill: false
+                        },
+                        {
+                            label: '종가' + (closePrice !== null ? ' (' + closePrice.toLocaleString() + '원)' : ''),
+                            data: closeData,
+                            borderColor: '#EAB308',
+                            backgroundColor: '#FFFF00',
+                            borderWidth: 3,
+                            pointRadius: 0,
+                            fill: false,
+                            spanGaps: true
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    interaction: { mode: 'index', intersect: false },
+                    scales: {
+                        y: {
+                            ticks: {
+                                callback: function(val) { return Number(val).toLocaleString() + '원'; }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        function handleAutoComplete(e) {
+            const keyword = e.target.value.trim().toLowerCase();
+            const listEl = document.getElementById('autocompleteList');
+
+            if (!keyword) {
+                listEl.classList.add('hidden');
+                selectedStockCode = "";
+                selectedStockName = "";
+                return;
+            }
+
+            const matched = masterStockCache.filter(function(item) {
+                return (item.stock_name && item.stock_name.toLowerCase().includes(keyword)) ||
+                       (item.stock_code && item.stock_code.toLowerCase().includes(keyword));
+            });
+
+            if (matched.length === 0) {
+                listEl.innerHTML = '<li class="p-2.5 text-xs text-slate-400">일치하는 마스터 종목이 없습니다.</li>';
+                listEl.classList.remove('hidden');
+                return;
+            }
+
+            listEl.innerHTML = matched.slice(0, 30).map(function(item) {
+                return '<li onclick="selectAutoCompleteStock(\'' + item.stock_code + '\', \'' + item.stock_name.replace(/'/g, "\\'") + '\')" class="p-2.5 text-xs hover:bg-blue-50 cursor-pointer flex justify-between items-center border-b border-slate-50">' +
+                    '<span class="font-semibold text-slate-800">' + item.stock_name + '</span>' +
+                    '<span class="text-blue-600 font-mono bg-blue-50 px-2 py-0.5 rounded text-[11px]">' + item.stock_code + '</span>' +
+                '</li>';
+            }).join('');
+            listEl.classList.remove('hidden');
+        }
+
+        function selectAutoCompleteStock(code, name) {
+            selectedStockCode = code;
+            selectedStockName = name;
+            document.getElementById('tradeSearchInput').value = name + " (" + code + ")";
+            document.getElementById('autocompleteList').classList.add('hidden');
+        }
+
+        async function registerTrade(e) {
+            e.preventDefault();
+            const searchInput = document.getElementById('tradeSearchInput').value.trim();
+            let stockName = selectedStockName;
+            let stockCode = selectedStockCode;
+
+            if (!stockName) {
+                stockName = searchInput.split('(')[0].trim();
+                const matched = masterStockCache.find(function(m) {
+                    return m.stock_name === stockName || m.stock_code === stockName;
+                });
+                if (matched) {
+                    stockName = matched.stock_name;
+                    stockCode = matched.stock_code;
+                } else {
+                    stockCode = "000000";
+                }
+            }
+
+            const trade_date = document.getElementById('tradeDate').value;
+            const trade_type = document.getElementById('tradeType').value;
+            const shares = parseInt(document.getElementById('tradeShares').value);
+            const price = parseFloat(document.getElementById('tradePrice').value);
+
+            const res = await supabaseClient
+                .from('stock_trades')
+                .insert([{
+                    trade_date: trade_date,
+                    stock_code: stockCode,
+                    stock_name: stockName,
+                    trade_type: trade_type,
+                    shares: shares,
+                    price: price,
+                    currency: 'KRW',
+                    amount: shares * price
+                }]);
+
+            if (res.error) {
+                alert("저장 실패: " + res.error.message);
+                return;
+            }
+
+            document.getElementById('tradeForm').reset();
+            document.getElementById('tradeDate').valueAsDate = new Date();
+            selectedStockCode = "";
+            selectedStockName = "";
+            await loadTradesFromDB();
+        }
+
+        async function deleteTrade(id) {
+            if (!confirm('해당 거래 내역을 삭제하시겠습니까?')) return;
+            const res = await supabaseClient.from('stock_trades').delete().eq('id', id);
+            if (res.error) alert("삭제 실패: " + res.error.message);
+            else loadTradesFromDB();
+        }
+
+        async function registerStockMaster(e) {
+            e.preventDefault();
+            const name = document.getElementById('masterStockName').value.trim();
+            const code = document.getElementById('masterStockCode').value.trim();
+            const type = document.getElementById('masterStockType').value;
+
+            const res = await supabaseClient
+                .from('stocks_master')
+                .upsert({ stock_code: code, stock_name: name, stock_type: type }, { onConflict: 'stock_code' });
+
+            if (res.error) {
+                alert("등록 실패: " + res.error.message);
+                return;
+            }
+
+            alert("[" + code + "] " + name + " 종목 마스터가 등록되었습니다.");
+            document.getElementById('masterForm').reset();
+            await loadMasterStockCache();
+        }
+
+        function downloadCSV() {
+            if (computedTrades.length === 0) {
+                alert('다운로드할 매매 내역이 없습니다.');
+                return;
+            }
+
+            let csv = '\uFEFF종목,통화,날짜,구분,단가,수량,금액,매매전평단,매매후평단\r\n';
+
+            computedTrades.forEach(function(t) {
+                const sName = '"' + t.stock_name.replace(/"/g, '""') + '"';
+                const currency = t.currency || "KRW";
+                const date = t.trade_date;
+                const type = (t.trade_type === 'BUY' || t.trade_type === '매수') ? '매수' : '매도';
+                const price = Math.round(Number(t.price));
+                const shares = Number(t.shares);
+                const amount = Math.round(Number(t.trade_amount));
+                const preAvg = t.pre_avg_price !== null ? Number(t.pre_avg_price).toFixed(2) : '';
+                const postAvg = t.post_avg_price ? Number(t.post_avg_price).toFixed(2) : '';
+
+                csv += sName + ',' + currency + ',' + date + ',' + type + ',' + price + ',' + shares + ',' + amount + ',' + preAvg + ',' + postAvg + '\r\n';
+            });
+
+            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            const link = document.createElement('a');
+            const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+            link.href = URL.createObjectURL(blob);
+            link.setAttribute('download', "매매내역_" + todayStr + ".csv");
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        }
+
+        async function handleCSVUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = async function(e) {
+                const text = e.target.result;
+                const lines = text.split(/\r?\n/).map(function(l) { return l.trim(); }).filter(function(l) { return l.length > 0; });
+                if (lines.length < 2) {
+                    alert('유효한 CSV 데이터가 없습니다.');
+                    return;
+                }
+
+                const headerLine = lines[0].replace(/^\uFEFF/, '');
+                const headers = parseCSVLine(headerLine);
+
+                const colStock = headers.indexOf('종목');
+                const colDate = headers.indexOf('날짜');
+                const colType = headers.indexOf('구분');
+                const colPrice = headers.indexOf('단가');
+                const colShares = headers.indexOf('수량');
+                const colCurrency = headers.indexOf('통화');
+                const colAmount = headers.indexOf('금액');
+                const colPreAvg = headers.indexOf('매매전평단');
+                const colPostAvg = headers.indexOf('매매후평단');
+
+                if (colStock === -1 || colDate === -1 || colType === -1 || colPrice === -1 || colShares === -1) {
+                    alert('CSV 헤더 형식이 올바르지 않습니다.\n현재 읽은 헤더: [' + headers.join(', ') + ']');
+                    return;
+                }
+
+                const rowsToInsert = [];
+                for (let i = 1; i < lines.length; i++) {
+                    const cols = parseCSVLine(lines[i]);
+                    if (cols.length <= Math.max(colStock, colDate, colType, colPrice, colShares)) continue;
+
+                    const stock_name = cols[colStock].trim();
+                    const trade_date = cols[colDate].trim();
+                    const rawType = cols[colType].trim();
+                    const trade_type = (rawType === '매수' || rawType.toUpperCase() === 'BUY') ? 'BUY' : 'SELL';
+                    const price = parseFloat(cols[colPrice].replace(/,/g, ''));
+                    const shares = parseInt(cols[colShares].replace(/,/g, ''));
+
+                    if (!stock_name || !trade_date || isNaN(price) || isNaN(shares)) continue;
+
+                    let stock_code = "000000";
+                    const matched = masterStockCache.find(function(m) { return m.stock_name === stock_name; });
+                    if (matched) stock_code = matched.stock_code;
+
+                    const rowObj = {
+                        stock_code: stock_code,
+                        stock_name: stock_name,
+                        trade_date: trade_date,
+                        trade_type: trade_type,
+                        shares: shares,
+                        price: price
+                    };
+
+                    if (colCurrency !== -1 && cols[colCurrency]) rowObj.currency = cols[colCurrency].trim();
+                    if (colAmount !== -1 && cols[colAmount]) rowObj.amount = parseFloat(cols[colAmount].replace(/,/g, ''));
+                    if (colPreAvg !== -1 && cols[colPreAvg]) rowObj.pre_avg_price = parseFloat(cols[colPreAvg].replace(/,/g, ''));
+                    if (colPostAvg !== -1 && cols[colPostAvg]) rowObj.post_avg_price = parseFloat(cols[colPostAvg].replace(/,/g, ''));
+
+                    rowsToInsert.push(rowObj);
+                }
+
+                if (rowsToInsert.length === 0) {
+                    alert('업로드할 유효한 거래 행을 찾지 못했습니다.');
+                    return;
+                }
+
+                if (!confirm('총 ' + rowsToInsert.length + '건의 거래 내역을 Supabase DB에 저장하시겠습니까?')) {
+                    return;
+                }
+
+                const BATCH = 50;
+                let successCount = 0;
+                for (let i = 0; i < rowsToInsert.length; i += BATCH) {
+                    const chunk = rowsToInsert.slice(i, i + BATCH);
+                    const res = await supabaseClient.from('stock_trades').insert(chunk).select();
+
+                    if (res.error) {
+                        console.error("Supabase Insert Error:", res.error);
+                        alert('[업로드 실패]\n코드: ' + res.error.code + '\n메시지: ' + res.error.message + '\n상세: ' + (res.error.details || res.error.hint || 'Supabase의 RLS 권한 또는 컬럼 제약을 확인하세요.'));
+                        return;
+                    }
+                    successCount += chunk.length;
+                }
+
+                alert('🎉 총 ' + successCount + '건의 매매 내역이 성공적으로 DB에 등록되었습니다!');
+                event.target.value = '';
+                await loadTradesFromDB();
+            };
+            reader.readAsText(file, 'utf-8');
+        }
+
+        function parseCSVLine(line) {
+            const result = [];
+            let cur = '';
+            let inQuotes = false;
+            for (let i = 0; i < line.length; i++) {
+                const c = line[i];
+                if (c === '"') {
+                    if (inQuotes && line[i + 1] === '"') {
+                        cur += '"';
+                        i++;
+                    } else {
+                        inQuotes = !inQuotes;
+                    }
+                } else if (c === ',' && !inQuotes) {
+                    result.push(cur);
+                    cur = '';
+                } else {
+                    cur += c;
+                }
+            }
+            result.push(cur);
+            return result;
+        }
+    </script>
+</body>
+</html>
