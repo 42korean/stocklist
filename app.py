@@ -1,34 +1,80 @@
+"""하루 1회 실행되어 Supabase stocks_master 테이블을 갱신한다."""
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
 from pykrx import stock
-import streamlit as st
+
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "")
+TABLE = "stocks_master"
 
 
-@st.cache_data(ttl=3600)
-def get_market_all_items():
-    """코스피·코스닥·ETF 전체 종목을 {종목코드: 종목명}으로 반환한다."""
+def collect_rows():
     today = stock.get_nearest_business_day_in_a_week()
-    tickers = (
-        list(stock.get_market_ticker_list(today, market="KOSPI"))
-        + list(stock.get_market_ticker_list(today, market="KOSDAQ"))
-        + list(stock.get_etf_ticker_list(today))
-    )
-    return {ticker: stock.get_market_ticker_name(ticker) for ticker in tickers}
+    rows = {}
+    markets = [
+        ("KOSPI", stock.get_market_ticker_list(today, market="KOSPI")),
+        ("KOSDAQ", stock.get_market_ticker_list(today, market="KOSDAQ")),
+        ("ETF", stock.get_etf_ticker_list(today)),
+    ]
+    close_prices = {}
+    try:
+        ohlcv = stock.get_market_ohlcv_by_ticker(today, market="ALL")
+        close_prices = ohlcv["종가"].to_dict()
+    except Exception as error:
+        print(f"종가 조회 실패, 가격 없이 진행합니다: {error}")
+
+    for stock_type, tickers in markets:
+        for ticker in tickers:
+            rows[ticker] = {
+                "stock_code": ticker,
+                "stock_name": stock.get_market_ticker_name(ticker),
+                "stock_type": stock_type,
+                "prev_close_price": float(close_prices[ticker]) if ticker in close_prices else None,
+                "prev_close_date": f"{today[:4]}-{today[4:6]}-{today[6:]}",
+                "price_updated_at": datetime.now(timezone(timedelta(hours=9))).isoformat(),
+            }
+    return list(rows.values())
 
 
-st.title("전체 시장 종목/ETF 검색")
+def upsert(rows):
+    url = f"{SUPABASE_URL}/rest/v1/{TABLE}?on_conflict=stock_code"
+    for start in range(0, len(rows), 500):
+        chunk = rows[start:start + 500]
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(chunk).encode("utf-8"),
+            headers={
+                "apikey": SUPABASE_KEY,
+                "Authorization": f"Bearer {SUPABASE_KEY}",
+                "Content-Type": "application/json",
+                "Prefer": "resolution=merge-duplicates",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                print(f"{start + len(chunk)}/{len(rows)} upsert 완료 (HTTP {response.status})")
+        except urllib.error.HTTPError as error:
+            body = error.read().decode("utf-8", errors="replace")[:500]
+            print(f"Supabase upsert 실패: HTTP {error.code} {body}", file=sys.stderr)
+            raise SystemExit(1)
 
-try:
-    all_stocks = get_market_all_items()
-except Exception as error:
-    st.error(f"종목 목록을 불러오지 못했습니다: {error}")
-    st.stop()
 
-if not all_stocks:
-    st.warning("종목 목록이 비어 있습니다. 잠시 후 다시 시도해 주세요.")
-    st.stop()
+def main():
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        print("SUPABASE_URL 또는 SUPABASE_KEY가 없습니다.", file=sys.stderr)
+        raise SystemExit(2)
+    rows = collect_rows()
+    print(f"수집 종목 수: {len(rows)}")
+    upsert(rows)
+    print("완료")
 
-selected_code = st.selectbox(
-    "종목 선택",
-    options=list(all_stocks.keys()),
-    format_func=lambda code: f"{all_stocks[code]} ({code})",
-)
-st.write(f"선택한 종목명: {all_stocks[selected_code]} (종목코드: {selected_code})")
+
+if __name__ == "__main__":
+    main()
