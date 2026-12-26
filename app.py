@@ -2,27 +2,33 @@ from pykrx import stock
 import streamlit as st
 
 
-# 오늘 날짜 기준 전체 상장 종목 리스트 가져오기 (주식 + ETF 포함)
-@st.cache_data
+@st.cache_data(ttl=3600)
 def get_market_all_items():
-  today = "20260306"  # 또는 최신 영업일 자동 계산 로직 적용
-  # 코스피, 코스닥, ETF 전체 종목의 이름과 코드를 가져옴
-  df_kospi = stock.get_market_ticker_list(today, market="KOSPI")
-  df_kosdaq = stock.get_market_ticker_list(today, market="KOSDAQ")
-
-  stock_dict = {}
-  for ticker in list(df_kospi) + list(df_kosdaq):
-    name = stock.get_market_ticker_name(ticker)
-    stock_dict[name] = ticker
-
-  return stock_dict
+    """코스피·코스닥·ETF 전체 종목을 {종목코드: 종목명}으로 반환한다."""
+    today = stock.get_nearest_business_day_in_a_week()
+    tickers = (
+        list(stock.get_market_ticker_list(today, market="KOSPI"))
+        + list(stock.get_market_ticker_list(today, market="KOSDAQ"))
+        + list(stock.get_etf_ticker_list(today))
+    )
+    return {ticker: stock.get_market_ticker_name(ticker) for ticker in tickers}
 
 
-# 웹 화면에서 selectbox나 autocomplete에 전체 종목 연동
-all_stocks = get_market_all_items()
-selected_stock_name = st.selectbox(
-    "전체 시장 종목/ETF 검색", options=list(all_stocks.keys())
+st.title("전체 시장 종목/ETF 검색")
+
+try:
+    all_stocks = get_market_all_items()
+except Exception as error:
+    st.error(f"종목 목록을 불러오지 못했습니다: {error}")
+    st.stop()
+
+if not all_stocks:
+    st.warning("종목 목록이 비어 있습니다. 잠시 후 다시 시도해 주세요.")
+    st.stop()
+
+selected_code = st.selectbox(
+    "종목 선택",
+    options=list(all_stocks.keys()),
+    format_func=lambda code: f"{all_stocks[code]} ({code})",
 )
-selected_code = all_stocks[selected_stock_name]
-
-st.write(f"선택한 종목명: {selected_stock_name} (종목코드: {selected_code})")
+st.write(f"선택한 종목명: {all_stocks[selected_code]} (종목코드: {selected_code})")
