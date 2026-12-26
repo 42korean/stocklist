@@ -25,7 +25,11 @@ def collect_rows():
     close_prices = {}
     try:
         ohlcv = stock.get_market_ohlcv_by_ticker(today, market="ALL")
-        close_prices = ohlcv["종가"].to_dict()
+        for ticker, value in ohlcv["종가"].items():
+            # 중복 종목코드가 있으면 DataFrame이 될 수 있어 첫 값만 사용
+            if hasattr(value, "iloc"):
+                value = value.iloc[0]
+            close_prices[ticker] = float(value)
     except Exception as error:
         print(f"종가 조회 실패, 가격 없이 진행합니다: {error}")
 
@@ -33,9 +37,9 @@ def collect_rows():
         for ticker in tickers:
             rows[ticker] = {
                 "stock_code": ticker,
-                "stock_name": stock.get_market_ticker_name(ticker),
+                "stock_name": stock.get_market_ticker_name(ticker) or ticker,
                 "stock_type": stock_type,
-                "prev_close_price": float(close_prices[ticker]) if ticker in close_prices else None,
+                "prev_close_price": close_prices.get(ticker),
                 "prev_close_date": f"{today[:4]}-{today[4:6]}-{today[6:]}",
                 "price_updated_at": datetime.now(timezone(timedelta(hours=9))).isoformat(),
             }
